@@ -1553,16 +1553,33 @@ function handleReload(_req: IncomingMessage, res: ServerResponse) {
 }
 
 /**
+ * This proxy spends the stored provider keys and PUT /config rewrites the live config, so only programs on this
+ * machine may use it. HOST can be the Tailscale address (Hermes calls it by that address): a local caller then
+ * connects from HOST itself, any other machine from its own address. A browser page from another site is refused too.
+ */
+function isLocalCaller(req: IncomingMessage): boolean {
+  const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+  if (peer !== HOST && peer !== "::1" && !peer.startsWith("127.")) return false;
+  // A name that some web page made point here (DNS rebinding) is not one of ours.
+  const host = req.headers.host ?? "";
+  if (![HOST, "127.0.0.1", "localhost"].some((name) => host === `${name}:${PORT}`)) return false;
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== `http://${host}`) return false;
+  const site = req.headers["sec-fetch-site"];
+  return site === undefined || site === "same-origin" || site === "none";
+}
+
+/**
  * Request router.
  */
 async function handleRequest(req: IncomingMessage, res: ServerResponse) {
   const method = req.method ?? "GET";
   const url = req.url ?? "/";
 
-  // CORS headers
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  if (!isLocalCaller(req)) {
+    sendError(res, 403, "This proxy only answers programs on its own machine", "forbidden");
+    return;
+  }
 
   if (method === "OPTIONS") {
     res.writeHead(204);
